@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Central de Atendimento — WaVoIP</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.socket.io/4.7.4/socket.io.min.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:        #080a0d;
+    --surface:   #0f1318;
+    --surface2:  #161b22;
+    --border:    #1e2530;
+    --border2:   #2a3344;
+    --amber:     #f59e0b;
+    --amber-dim: #92400e;
+    --green:     #10b981;
+    --green-dim: #064e3b;
+    --red:       #ef4444;
+    --red-dim:   #7f1d1d;
+    --orange:    #f97316;
+    --orange-dim:#7c2d12;
+    --blue:      #3b82f6;
+    --muted:     #4b5563;
+    --text:      #e2e8f0;
+    --text-dim:  #64748b;
+    --text-faint:#334155;
+    --mono:      'JetBrains Mono', monospace;
+    --sans:      'Syne', sans-serif;
+    --radius:    10px;
+    --shadow:    0 4px 24px rgba(0,0,0,.5);
+  }
+
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); overflow-x: hidden; }
+
+  /* ─── NOISE OVERLAY ─── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0; pointer-events: none; z-index: 9999;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.04'/%3E%3C/svg%3E");
+    background-size: 180px;
+    opacity: .35;
+  }
+
+  /* ─── STATUS BAR ─── */
+  #statusbar {
+    position: sticky; top: 0; z-index: 100;
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 24px;
+    background: rgba(8,10,13,.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  #statusbar .logo {
+    font-size: 13px; font-weight: 800; letter-spacing: .15em; text-transform: uppercase;
+    color: var(--amber); margin-right: auto;
+  }
+  #conn-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 8px var(--red);
+    transition: all .4s;
+    flex-shrink: 0;
+  }
+  #conn-dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); animation: pulse-dot 2s infinite; }
+  @keyframes pulse-dot {
+    0%,100% { box-shadow: 0 0 6px var(--green); }
+    50%      { box-shadow: 0 0 14px var(--green); }
+  }
+  #conn-label { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+  #active-count {
+    font-family: var(--mono); font-size: 11px;
+    padding: 3px 10px; border-radius: 20px;
+    background: var(--surface2); border: 1px solid var(--border2);
+    color: var(--text-dim);
+  }
+  #active-count span { color: var(--amber); font-weight: 600; }
+
+  /* ─── LAYOUT ─── */
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 320px;
+    grid-template-rows: auto 1fr;
+    gap: 20px;
+    padding: 20px 24px 32px;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+  @media(max-width: 900px) {
+    .layout { grid-template-columns: 1fr; padding: 12px 14px; }
+  }
+
+  /* ─── SECTION HEADING ─── */
+  .section-head {
+    display: flex; align-items: baseline; gap: 10px;
+    margin-bottom: 14px;
+  }
+  .section-head h2 { font-size: 11px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--text-dim); }
+  .badge {
+    font-family: var(--mono); font-size: 10px;
+    padding: 2px 7px; border-radius: 4px;
+    background: var(--surface2); color: var(--text-dim);
+    border: 1px solid var(--border);
+  }
+  .badge.live { background: var(--amber-dim); color: var(--amber); border-color: var(--amber-dim); }
+
+  /* ─── CARD ─── */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  /* ─── CALL QUEUE ─── */
+  #queue-section { grid-column: 1; }
+
+  .call-item {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--border);
+    transition: background .2s;
+    animation: slide-in .3s ease both;
+  }
+  .call-item:last-child { border-bottom: none; }
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateX(-16px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+  .call-item.incoming { background: rgba(245,158,11,.04); border-left: 3px solid var(--amber); }
+  .call-item.active   { background: rgba(16,185,129,.04); border-left: 3px solid var(--green); }
+  .call-item.voice-req { background: rgba(59,130,246,.04); border-left: 3px solid var(--blue); }
+
+  .call-avatar {
+    width: 40px; height: 40px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; font-weight: 700; flex-shrink: 0;
+  }
+  .call-avatar.amber { background: var(--amber-dim); color: var(--amber); }
+  .call-avatar.green { background: var(--green-dim); color: var(--green); }
+  .call-avatar.blue  { background: #1e3a5f; color: var(--blue); }
+
+  .call-info { flex: 1; min-width: 0; }
+  .call-info .name { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .call-info .phone { font-family: var(--mono); font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+  .call-info .sub { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+
+  .call-timer {
+    font-family: var(--mono); font-size: 15px; font-weight: 600;
+    color: var(--green); min-width: 52px; text-align: right;
+  }
+  .call-timer.amber { color: var(--amber); }
+
+  .call-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+  /* ─── BUTTONS ─── */
+  .btn {
+    font-family: var(--sans); font-size: 12px; font-weight: 700;
+    letter-spacing: .04em; padding: 7px 14px; border-radius: 6px;
+    border: none; cursor: pointer; transition: all .15s; white-space: nowrap;
+  }
+  .btn:active { transform: scale(.96); }
+  .btn-green  { background: var(--green-dim); color: var(--green); border: 1px solid #065f46; }
+  .btn-green:hover  { background: #065f46; }
+  .btn-red    { background: var(--red-dim); color: var(--red); border: 1px solid #991b1b; }
+  .btn-red:hover    { background: #991b1b; }
+  .btn-orange { background: var(--orange-dim); color: var(--orange); border: 1px solid #9a3412; }
+  .btn-orange:hover { background: #9a3412; }
+  .btn-primary { background: var(--amber); color: #000; font-weight: 800; }
+  .btn-primary:hover { background: #d97706; }
+  .btn-ghost { background: transparent; color: var(--text-dim); border: 1px solid var(--border2); }
+  .btn-ghost:hover { color: var(--text); border-color: var(--muted); }
+
+  /* ─── EMPTY STATE ─── */
+  .empty {
+    display: flex; flex-direction: column; align-items: center;
+    padding: 52px 24px; color: var(--text-faint); text-align: center;
+    gap: 10px;
+  }
+  .empty svg { opacity: .25; }
+  .empty p { font-size: 13px; color: var(--text-dim); }
+
+  /* ─── INCOMING RING ANIMATION ─── */
+  .ring-pulse {
+    animation: ring 1s ease-in-out infinite;
+  }
+  @keyframes ring {
+    0%,100% { box-shadow: 0 0 0 0 rgba(245,158,11,.4); }
+    50%      { box-shadow: 0 0 0 8px rgba(245,158,11,0); }
+  }
+
+  /* ─── RIGHT PANEL ─── */
+  #right-panel { display: flex; flex-direction: column; gap: 20px; }
+
+  /* ─── DIALER ─── */
+  #dialer { padding: 20px; }
+  #dialer h3 { font-size: 11px; font-weight: 700; letter-spacing: .15em; text-transform: uppercase; color: var(--text-dim); margin-bottom: 14px; }
+  .dialer-input-wrap { display: flex; gap: 8px; margin-bottom: 10px; }
+  #dial-input {
+    flex: 1; background: var(--bg); border: 1px solid var(--border2);
+    color: var(--text); font-family: var(--mono); font-size: 14px;
+    padding: 9px 12px; border-radius: 6px; outline: none;
+    transition: border-color .2s;
+  }
+  #dial-input:focus { border-color: var(--amber); }
+  #dial-input::placeholder { color: var(--text-faint); }
+
+  /* ─── DIAL PAD ─── */
+  .dialpad {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px;
+  }
+  .dp-btn {
+    background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+    font-family: var(--mono); font-size: 15px; font-weight: 600;
+    padding: 12px 0; border-radius: 6px; cursor: pointer; transition: all .12s;
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+  }
+  .dp-btn:hover { background: var(--border2); }
+  .dp-btn:active { transform: scale(.94); }
+  .dp-btn .sub { font-size: 8px; color: var(--text-dim); letter-spacing: .1em; font-weight: 500; }
+  .dp-special { font-size: 18px; }
+
+  /* ─── HISTORY ─── */
+  #history-section { grid-column: 1 / -1; margin-top: 4px; }
+  @media(max-width:900px) { #history-section { grid-column: 1; } }
+
+  .hist-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 18px; border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .hist-item:last-child { border-bottom: none; }
+  .hist-icon { font-size: 14px; width: 24px; text-align: center; flex-shrink: 0; }
+  .hist-name { flex: 1; font-weight: 600; }
+  .hist-phone { font-family: var(--mono); font-size: 11px; color: var(--text-dim); min-width: 130px; }
+  .hist-dur   { font-family: var(--mono); font-size: 11px; color: var(--text-dim); min-width: 60px; text-align: right; }
+  .hist-time  { font-family: var(--mono); font-size: 10px; color: var(--text-faint); min-width: 90px; text-align: right; }
+  .pill {
+    font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 4px;
+    letter-spacing: .05em; text-transform: uppercase;
+  }
+  .pill-ended  { background: var(--green-dim); color: var(--green); }
+  .pill-missed { background: var(--red-dim); color: var(--red); }
+  .pill-rejected { background: #312e81; color: #818cf8; }
+  .pill-out    { background: #1e3a5f; color: var(--blue); }
+
+  /* ─── TOAST ─── */
+  #toast-stack { position: fixed; bottom: 20px; right: 20px; z-index: 1000; display: flex; flex-direction: column; gap: 8px; }
+  .toast {
+    background: var(--surface2); border: 1px solid var(--border2);
+    padding: 12px 18px; border-radius: 8px; font-size: 13px;
+    max-width: 320px; box-shadow: var(--shadow);
+    animation: toast-in .3s ease both;
+    display: flex; align-items: center; gap: 10px;
+  }
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .toast-icon { font-size: 18px; }
+
+  /* ─── SCROLLBAR ─── */
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<!-- STATUS BAR -->
+<div id="statusbar">
+  <div class="logo">▶ Central WaVoIP</div>
+  <div id="active-count">Ativas: <span id="active-n">0</span></div>
+  <div id="conn-label">Desconectado</div>
+  <div id="conn-dot"></div>
+</div>
+
+<!-- MAIN LAYOUT -->
+<div class="layout">
+
+  <!-- ── CALL QUEUE ── -->
+  <section id="queue-section">
+    <div class="section-head">
+      <h2>Chamadas</h2>
+      <span class="badge live" id="queue-badge">0 na fila</span>
+    </div>
+    <div class="card" id="call-queue">
+      <div class="empty" id="empty-state">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+          <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07A19.5 19.5 0 013.07 9.81 19.79 19.79 0 0 0 0 1.19 2 2 0 012 0H5a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L6.09 7.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 14.92v2z"/>
+        </svg>
+        <p>Nenhuma chamada no momento</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── RIGHT PANEL ── -->
+  <aside id="right-panel">
+
+    <!-- DIALER -->
+    <div class="card" id="dialer">
+      <h3>Discar</h3>
+      <div class="dialer-input-wrap">
+        <input type="tel" id="dial-input" placeholder="+55 11 90000-0000" autocomplete="off">
+      </div>
+      <div class="dialpad">
+        <button class="dp-btn" data-digit="1">1<span class="sub">&nbsp;</span></button>
+        <button class="dp-btn" data-digit="2">2<span class="sub">ABC</span></button>
+        <button class="dp-btn" data-digit="3">3<span class="sub">DEF</span></button>
+        <button class="dp-btn" data-digit="4">4<span class="sub">GHI</span></button>
+        <button class="dp-btn" data-digit="5">5<span class="sub">JKL</span></button>
+        <button class="dp-btn" data-digit="6">6<span class="sub">MNO</span></button>
+        <button class="dp-btn" data-digit="7">7<span class="sub">PQRS</span></button>
+        <button class="dp-btn" data-digit="8">8<span class="sub">TUV</span></button>
+        <button class="dp-btn" data-digit="9">9<span class="sub">WXYZ</span></button>
+        <button class="dp-btn dp-special" data-digit="*">✱</button>
+        <button class="dp-btn" data-digit="0">0<span class="sub">+</span></button>
+        <button class="dp-btn dp-special" id="backspace-btn">⌫</button>
+      </div>
+      <button class="btn btn-primary" id="call-btn" style="width:100%;margin-top:12px;padding:11px;">
+        📞 &nbsp;Ligar agora
+      </button>
+    </div>
+
+  </aside>
+
+  <!-- ── CALL HISTORY ── -->
+  <section id="history-section">
+    <div class="section-head">
+      <h2>Histórico</h2>
+      <span class="badge" id="hist-badge">0</span>
+    </div>
+    <div class="card" id="hist-list">
+      <div class="empty" id="hist-empty">
+        <p>Nenhuma chamada registrada ainda.</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<!-- TOAST STACK -->
+<div id="toast-stack"></div>
+
+<script>
+// ─────────────────────────────────────────────
+// STATE
+// ─────────────────────────────────────────────
+const calls = {};      // callId → { ...data, timerInterval, startTs }
+const history = [];    // array of completed calls
+let activeCount = 0;
+
+// ─────────────────────────────────────────────
+// SOCKET.IO
+// ─────────────────────────────────────────────
+const socket = io('/agents');
+
+socket.on('connect', () => {
+  setConnected(true);
+  toast('🟢', 'Conectado ao servidor');
+});
+
+socket.on('disconnect', () => {
+  setConnected(false);
+  toast('🔴', 'Conexão perdida. Reconectando...');
+});
+
+socket.on('incoming_call', (data) => {
+  addCallToQueue(data.callId, data, 'incoming');
+  toast('📞', `Chamada de ${data.contactName || data.phone}`);
+  playBeep();
+});
+
+socket.on('voice_request', (data) => {
+  addCallToQueue('req-' + Date.now(), { ...data, callId: null }, 'voice-req');
+  toast('💬', `${data.contactName || data.phone} quer falar`);
+});
+
+socket.on('call_accepted', (data) => {
+  const item = document.querySelector(`[data-call="${data.callId}"]`);
+  if (item) setCallActive(data.callId);
+});
+
+socket.on('call_rejected', (data) => {
+  removeCallFromQueue(data.callId, 'REJEITADA');
+});
+
+socket.on('call_ended', (data) => {
+  removeCallFromQueue(data.callId, 'ENCERRADA');
+});
+
+socket.on('call_missed', (data) => {
+  removeCallFromQueue(data.callId, 'PERDIDA');
+  toast('⚠️', `Chamada perdida: ${data.contactName || data.phone}`);
+});
+
+socket.on('outbound_call_started', (data) => {
+  addCallToQueue(data.callId, { ...data, direction: 'out' }, 'active');
+  toast('📤', `Ligando para ${data.contactName || data.phone}...`);
+});
+
+// ─────────────────────────────────────────────
+// CONNECTION UI
+// ─────────────────────────────────────────────
+function setConnected(on) {
+  const dot = document.getElementById('conn-dot');
+  const lbl = document.getElementById('conn-label');
+  dot.className = on ? 'on' : '';
+  lbl.textContent = on ? 'Conectado' : 'Desconectado';
+}
+
+// ─────────────────────────────────────────────
+// CALL QUEUE
+// ─────────────────────────────────────────────
+function addCallToQueue(callId, data, type) {
+  hideEmpty();
+  calls[callId] = { ...data, type, startTs: Date.now() };
+
+  const isOut = data.direction === 'out';
+  const avatarClass = type === 'active' ? 'green' : type === 'voice-req' ? 'blue' : 'amber';
+  const avatarIcon = isOut ? '📤' : type === 'voice-req' ? '💬' : '📞';
+  const typeLabel = type === 'voice-req' ? 'Pedido de voz (WhatsApp)' : isOut ? 'Saída' : 'Entrada';
+
+  const el = document.createElement('div');
+  el.className = `call-item ${type}`;
+  el.dataset.call = callId;
+  el.innerHTML = `
+    <div class="call-avatar ${avatarClass} ${type === 'incoming' ? 'ring-pulse' : ''}">${avatarIcon}</div>
+    <div class="call-info">
+      <div class="name">${esc(data.contactName || data.phone || 'Desconhecido')}</div>
+      <div class="phone">${esc(data.phone || '')}</div>
+      <div class="sub type-label">${typeLabel}</div>
+    </div>
+    <div class="call-timer ${type !== 'active' ? 'amber' : ''}" id="timer-${callId}">0:00</div>
+    <div class="call-actions" id="actions-${callId}">
+      ${buildActions(callId, type, isOut)}
+    </div>
+  `;
+  document.getElementById('call-queue').appendChild(el);
+
+  const interval = setInterval(() => updateTimer(callId), 1000);
+  calls[callId].timerInterval = interval;
+
+  updateCounts();
+}
+
+function buildActions(callId, type, isOut) {
+  if (type === 'voice-req') return ''; // no call actions for voice requests
+  if (type === 'active' || isOut) {
+    return `<button class="btn btn-orange" onclick="endCall('${callId}')">Encerrar</button>`;
+  }
+  return `
+    <button class="btn btn-green" onclick="acceptCall('${callId}')">Aceitar</button>
+    <button class="btn btn-red" onclick="rejectCall('${callId}')">Rejeitar</button>
+  `;
+}
+
+function setCallActive(callId) {
+  const el = document.querySelector(`[data-call="${callId}"]`);
+  if (!el) return;
+  el.className = 'call-item active';
+  el.querySelector('.call-avatar').className = 'call-avatar green';
+  el.querySelector('.call-timer').className = 'call-timer';
+  const actEl = document.getElementById(`actions-${callId}`);
+  if (actEl) actEl.innerHTML = `<button class="btn btn-orange" onclick="endCall('${callId}')">Encerrar</button>`;
+}
+
+function removeCallFromQueue(callId, status) {
+  const call = calls[callId];
+  if (call) {
+    clearInterval(call.timerInterval);
+    const duration = Math.floor((Date.now() - call.startTs) / 1000);
+    addToHistory({ ...call, status, duration });
+    delete calls[callId];
+  }
+  const el = document.querySelector(`[data-call="${callId}"]`);
+  if (el) {
+    el.style.transition = 'opacity .3s, transform .3s';
+    el.style.opacity = '0'; el.style.transform = 'translateX(16px)';
+    setTimeout(() => el.remove(), 300);
+  }
+  updateCounts();
+  if (Object.keys(calls).length === 0) showEmpty();
+}
+
+function updateTimer(callId) {
+  const call = calls[callId];
+  if (!call) return;
+  const sec = Math.floor((Date.now() - call.startTs) / 1000);
+  const m = Math.floor(sec / 60), s = sec % 60;
+  const el = document.getElementById(`timer-${callId}`);
+  if (el) el.textContent = `${m}:${String(s).padStart(2, '0')}`;
+}
+
+// ─────────────────────────────────────────────
+// CALL ACTIONS (API)
+// ─────────────────────────────────────────────
+async function acceptCall(callId) {
+  try {
+    await fetch(`/api/calls/${callId}/accept`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    setCallActive(callId);
+  } catch (e) { toast('❌', 'Erro ao aceitar chamada'); }
+}
+
+async function rejectCall(callId) {
+  try {
+    await fetch(`/api/calls/${callId}/reject`, { method: 'POST' });
+    removeCallFromQueue(callId, 'REJEITADA');
+  } catch (e) { toast('❌', 'Erro ao rejeitar chamada'); }
+}
+
+async function endCall(callId) {
+  try {
+    await fetch(`/api/calls/${callId}/end`, { method: 'POST' });
+    removeCallFromQueue(callId, 'ENCERRADA');
+  } catch (e) { toast('❌', 'Erro ao encerrar chamada'); }
+}
+
+async function makeOutboundCall(phone) {
+  if (!phone) return;
+  try {
+    const res = await fetch('/api/calls/outbound', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone }),
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      toast('❌', data.error || 'Erro ao ligar');
+    }
+    document.getElementById('dial-input').value = '';
+  } catch (e) { toast('❌', 'Erro ao iniciar chamada'); }
+}
+
+// ─────────────────────────────────────────────
+// HISTORY
+// ─────────────────────────────────────────────
+function addToHistory(entry) {
+  history.unshift(entry);
+  document.getElementById('hist-empty').style.display = 'none';
+
+  const statusMap = {
+    'ENCERRADA': ['pill-ended', '📞'],
+    'PERDIDA':   ['pill-missed', '📵'],
+    'REJEITADA': ['pill-rejected', '🚫'],
+  };
+  const [pillClass, icon] = statusMap[entry.status] || ['pill-out', '📤'];
+  const dur = entry.duration ? fmtSec(entry.duration) : '—';
+  const timeStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  const el = document.createElement('div');
+  el.className = 'hist-item';
+  el.style.animation = 'slide-in .25s ease both';
+  el.innerHTML = `
+    <span class="hist-icon">${icon}</span>
+    <span class="hist-name">${esc(entry.contactName || entry.phone || '—')}</span>
+    <span class="hist-phone">${esc(entry.phone || '')}</span>
+    <span class="pill ${pillClass}">${entry.status}</span>
+    <span class="hist-dur">${dur}</span>
+    <span class="hist-time">${timeStr}</span>
+  `;
+  const list = document.getElementById('hist-list');
+  list.insertBefore(el, list.firstChild);
+  document.getElementById('hist-badge').textContent = history.length;
+}
+
+// ─────────────────────────────────────────────
+// DIALER
+// ─────────────────────────────────────────────
+document.querySelectorAll('.dp-btn[data-digit]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const input = document.getElementById('dial-input');
+    const digit = btn.dataset.digit;
+    if (digit === '*') {
+      input.value += '*';
+    } else {
+      input.value += digit;
+    }
+    input.focus();
+  });
+});
+
+document.getElementById('backspace-btn').addEventListener('click', () => {
+  const input = document.getElementById('dial-input');
+  input.value = input.value.slice(0, -1);
+});
+
+document.getElementById('call-btn').addEventListener('click', () => {
+  const phone = document.getElementById('dial-input').value.trim();
+  if (!phone) { toast('⚠️', 'Digite o número antes de ligar'); return; }
+  makeOutboundCall(phone);
+});
+
+document.getElementById('dial-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('call-btn').click();
+});
+
+// ─────────────────────────────────────────────
+// HELPERS
+// ─────────────────────────────────────────────
+function showEmpty() { document.getElementById('empty-state').style.display = ''; }
+function hideEmpty() { document.getElementById('empty-state').style.display = 'none'; }
+
+function updateCounts() {
+  activeCount = Object.keys(calls).length;
+  document.getElementById('active-n').textContent = activeCount;
+  document.getElementById('queue-badge').textContent = `${activeCount} na fila`;
+}
+
+function esc(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function fmtSec(s) {
+  const m = Math.floor(s / 60), sec = s % 60;
+  return `${m}m ${String(sec).padStart(2,'0')}s`;
+}
+
+function toast(icon, msg) {
+  const stack = document.getElementById('toast-stack');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span class="toast-icon">${icon}</span><span>${esc(msg)}</span>`;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.transition = 'opacity .3s';
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 300);
+  }, 3500);
+}
+
+function playBeep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.type = 'sine'; osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(.4, ctx.currentTime + .01);
+    gain.gain.exponentialRampToValueAtTime(.001, ctx.currentTime + .4);
+    osc.start(ctx.currentTime); osc.stop(ctx.currentTime + .4);
+  } catch {}
+}
+</script>
+</body>
+</html>
